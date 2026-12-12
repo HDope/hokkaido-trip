@@ -143,7 +143,7 @@ export function buildMobileHtml(trip: Trip, plans: DayPlan[]): string {
         .filter((s) => s.place)
         .map((s, i) => {
           const pl = s.place
-          const ws = s.warnings.filter((w) => w.level !== 'info')
+          const ws = s.warnings.filter((w) => w.level !== 'info' || w.onTrip)
           return `${leg(s.leg)}<div class="stop">
 <div class="time">${fmtHM(s.arrive)}<small>${s.stop.stay ? fmtHM(s.depart) : ''}</small></div>
 <div class="body"><div class="name"><span class="num" style="background:${color}">${i + 1}</span>${s.meal ? `<span class="meal">${MEAL_LABEL[s.meal]}</span> ` : ''}${KIND_ICON[pl.kind]} ${esc(pl.name)}</div>

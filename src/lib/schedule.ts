@@ -13,7 +13,8 @@ export type Fix =
   | { kind: 'shiftStart'; dayId: string; value: string; label: string }
   | { kind: 'openPlace'; placeId: string; label: string }
 
-export type Warning = { level: Level; text: string; fix?: Fix }
+/** onTrip: 낮은 단계여도 여행 중에 보는 일정표에 넣는 안내 */
+export type Warning = { level: Level; text: string; fix?: Fix; onTrip?: boolean }
 
 export type LegPlan = {
   from: Place
@@ -275,7 +276,7 @@ export function computeDay(trip: Trip, routes: Record<string, RouteLeg>, index: 
   // 시음이 있는 곳이나 저녁 뒤에 운전이 남아 있으면 운전자에게 알려준다
   stops.forEach((sp, i) => {
     if (!sp.place || (sp.meal !== 'dinner' && (sp.place.kind === 'hotel' || !ALCOHOL.test(`${sp.place.name} ${sp.place.nameLocal ?? ''}`)))) return
-    if (drivesAfter({ stops, endLeg }, i)) sp.warnings.push({ level: 'info', text: '이 뒤에 운전이 있어요. 운전자는 한 모금도 안 돼요' })
+    if (drivesAfter({ stops, endLeg }, i)) sp.warnings.push({ level: 'info', text: '이 뒤에 운전이 있어요. 운전자는 한 모금도 안 돼요', onTrip: true })
   })
 
   const warnings: Warning[] = []

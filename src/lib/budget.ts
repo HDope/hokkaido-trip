@@ -116,7 +116,7 @@ export function tripBudget(trip: Trip, plans: DayPlan[]): BudgetSummary {
   const tollUnknown = plans.reduce((a, p) => a + p.tollUnknown, 0)
   add({ key: 'rental', cat: 'rental', label: '렌터카', qty: 1, unit: b.rentalYen, unitLabel: '전체', field: 'rental', source: b.rentalYen != null ? 'web' : undefined, note: b.rentalNote })
   add({ key: 'toll', cat: 'toll', label: '고속도로 톨비', qty: 1, unit: toll, unitLabel: '전체', source: 'google', note: tollUnknown ? `구글 추정, 미확인 ${tollUnknown}구간 빼고` : '구글 추정, ETC 기준' })
-  add({ key: 'fuel', cat: 'fuel', label: '주유비', qty: 1, unit: round100((km / b.kmPerLiter) * b.yenPerLiter), unitLabel: '전체', source: 'estimate', note: `${Math.round(km).toLocaleString()}km ÷ ${b.kmPerLiter}km/L × ¥${b.yenPerLiter}` })
+  add({ key: 'fuel', cat: 'fuel', label: '주유비', qty: 1, unit: b.kmPerLiter > 0 ? round100((km / b.kmPerLiter) * b.yenPerLiter) : undefined, unitLabel: '전체', source: 'estimate', note: `${Math.round(km).toLocaleString()}km ÷ ${b.kmPerLiter}km/L × ¥${b.yenPerLiter}` })
   for (const x of b.extras ?? []) add({ key: `extra:${x.id}`, cat: 'extra', label: x.label, qty: 1, unit: x.yen, unitLabel: '전체', field: 'extra', extraId: x.id, source: 'manual', note: x.note })
 
   const lines = [...map.values()]

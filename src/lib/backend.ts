@@ -49,8 +49,12 @@ export interface Backend {
   kind: 'server' | 'cloud'
   saveDelayMs: number
   pollMs: number
-  /** 최신본. 지난번 이후 바뀐 게 없으면 null */
-  pull(): Promise<Snapshot | null>
+  /**
+   * 최신본. 지난번 이후 바뀐 게 없으면 null.
+   * 받는 사이 화면에서 고쳤으면(canApply 가 false) 받은 것을 버리고 안 받은 것으로 친다.
+   * 그래야 다음 저장이 'conflict' 로 막혀 양쪽 수정을 합친다.
+   */
+  pull(canApply?: () => boolean): Promise<Snapshot | null>
   /** 조건 없이 현재 저장본 (충돌 해결용) */
   latest(): Promise<Snapshot | null>
   /** 저장. 그사이 다른 기기가 먼저 저장했으면 'conflict' */
@@ -66,20 +70,23 @@ export interface Backend {
 export function serverBackend(): Backend {
   let revision: string | null = null
   const toSnapshot = (raw: Trip): Snapshot => ({ trip: raw, routes: raw.routeCache ?? {} })
-  const read = async (conditional: boolean): Promise<Snapshot | null> => {
+  const read = async (conditional: boolean, canApply = () => true): Promise<Snapshot | null> => {
+    const before = revision
     const res = await fetch('/api/trip', { cache: 'no-store', headers: conditional && revision ? { 'If-None-Match': revision } : {} })
     if (res.status !== 200) {
       if (res.ok || res.status === 304) return null
       throw new Error(`서버 오류 (HTTP ${res.status})`)
     }
+    const raw = (await res.json()) as Trip
+    if (conditional && (revision !== before || !canApply())) return null
     revision = res.headers.get('ETag')
-    return toSnapshot((await res.json()) as Trip)
+    return toSnapshot(raw)
   }
   return {
     kind: 'server',
     saveDelayMs: 700,
     pollMs: 8000,
-    pull: () => read(true),
+    pull: (canApply) => read(true, canApply),
     latest: () => read(false),
     async push({ trip, routes }) {
       const res = await fetch('/api/trip', {
@@ -175,29 +182,29 @@ export function cloudBackend(cfg: CloudConfig): Backend {
   let missedRemote = false // 내 저장 직전에 다른 기기가 저장한 흔적이 있으면 다음에 다시 읽는다
   let settings: { k?: string } | undefined
 
-  async function readHead(conditional: boolean): Promise<string> {
+  async function readHead(conditional: boolean): Promise<{ sha: string; etag: string | null }> {
     const res = await fetch(`${base}/commits/main`, {
       cache: 'no-store',
       headers: { ...auth, Accept: 'application/vnd.github.sha', ...(conditional && headEtag ? { 'If-None-Match': headEtag } : {}) },
     })
-    if (res.status === 304) return head!
+    if (res.status === 304) return { sha: head!, etag: headEtag }
     if (!res.ok) throw new HttpError(res.status)
-    headEtag = res.headers.get('ETag')
-    return (await res.text()).trim()
+    return { sha: (await res.text()).trim(), etag: res.headers.get('ETag') }
   }
 
-  async function readFile(name: string, ref?: string): Promise<string | undefined> {
+  async function readFile(name: string, ref?: string, into = shas): Promise<string | undefined> {
     const res = await fetch(`${base}/contents/${name}${ref ? `?ref=${ref}` : ''}`, { cache: 'no-store', headers: auth })
     if (res.status === 404) {
-      delete shas[name]
+      delete into[name]
       return undefined
     }
     if (!res.ok) throw new HttpError(res.status)
     const file = (await res.json()) as { sha: string; content?: string; size?: number }
-    shas[name] = file.sha
+    into[name] = file.sha
     if (file.content || !file.size) return fromBase64(file.content ?? '')
     // 1MB 가 넘는 파일은 내용이 빠져서 온다
     const raw = await fetch(`${base}/contents/${name}${ref ? `?ref=${ref}` : ''}`, { cache: 'no-store', headers: { ...auth, Accept: 'application/vnd.github.raw+json' } })
+    if (!raw.ok) throw new HttpError(raw.status)
     return raw.text()
   }
 
@@ -209,8 +216,15 @@ export function cloudBackend(cfg: CloudConfig): Backend {
     return res.text()
   }
 
-  async function readAll(ref: string): Promise<Snapshot | null> {
-    const [tripText, routesText, settingsText] = await Promise.all([readFile('trip.json', ref), readFile('routes.json', ref), readFile('settings.json', ref)])
+  /** 세 파일을 다 받은 뒤에야 '여기까지 받았다'고 적는다. 중간에 끊기면 안 받은 것으로 친다 */
+  async function readAll(at: { sha: string; etag: string | null }, canApply = () => true): Promise<Snapshot | null> {
+    const got: Record<string, string> = {}
+    const [tripText, routesText, settingsText] = await Promise.all(['trip.json', 'routes.json', 'settings.json'].map((name) => readFile(name, at.sha, got)))
+    if (!canApply()) return null
+    Object.assign(shas, got)
+    head = at.sha
+    headEtag = at.etag
+    missedRemote = false
     settings = settingsText ? (JSON.parse(settingsText) as { k?: string }) : {}
     if (!tripText) return null
     return { trip: JSON.parse(tripText) as Trip, routes: routesText ? JSON.parse(routesText) : {} }
@@ -292,17 +306,18 @@ export function cloudBackend(cfg: CloudConfig): Backend {
     revisions,
     saveDelayMs: 2500,
     pollMs: 15000,
-    async pull() {
-      const sha = await readHead(true)
-      if (sha === head && !missedRemote) return null
-      head = sha
-      missedRemote = false
-      return readAll(sha)
+    async pull(canApply = () => true) {
+      const before = head
+      const at = await readHead(true)
+      if (at.sha === head && !missedRemote) {
+        headEtag = at.etag
+        return null
+      }
+      // 받는 사이 내 저장이 먼저 끝났으면 받은 것이 더 오래된 것이다
+      return readAll(at, () => head === before && canApply())
     },
     async latest() {
-      head = await readHead(false)
-      missedRemote = false
-      return readAll(head)
+      return readAll(await readHead(false))
     },
     async push({ trip, routes }, changed, message) {
       if (changed.trip) {
@@ -314,13 +329,13 @@ export function cloudBackend(cfg: CloudConfig): Backend {
         if ((await writeFile('routes.json', content)) === 'conflict') {
           // 경로는 계산 결과 모음이라 양쪽을 합쳐 다시 저장하면 된다
           const remote = await readFile('routes.json')
-          await writeFile('routes.json', JSON.stringify({ ...(remote ? JSON.parse(remote) : {}), ...routes }))
+          if ((await writeFile('routes.json', JSON.stringify({ ...(remote ? JSON.parse(remote) : {}), ...routes }))) === 'conflict') throw new HttpError(409)
         }
       }
       return 'ok'
     },
     async readKey() {
-      if (settings === undefined) await readAll(head ?? (await readHead(false)))
+      if (settings === undefined) await readAll(await readHead(false))
       return settings?.k === undefined ? undefined : decodeKey(settings.k)
     },
     async writeKey(key) {

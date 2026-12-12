@@ -4,11 +4,12 @@ import type { RegionId, ThemeId } from './candidates'
 import { createSeedTrip } from './seed'
 import { clearConnectHash, cloudBackend, consumeConnectLink, isAccessProblem, readCloudConfig, serverBackend, type Backend, type Revisions, type Snapshot } from './lib/backend'
 import { changeSummary, describeChanges } from './lib/revisions'
-import { mergeTrips } from './lib/merge'
+import { mergeTrips, sameTrip } from './lib/merge'
 import { todayIndex } from './lib/today'
 
 const LS_TRIP = 'hk-trip-backup'
 const LS_TRIP_AT = 'hk-trip-backup-at'
+const LS_UNSAVED = 'hk-trip-unsaved'
 const LS_KEY = 'hk-gmaps-key'
 const HISTORY_LIMIT = 60
 /** 같은 칸을 이 시간 안에 이어서 고치면 되돌리기 한 번으로 묶는다 */
@@ -161,6 +162,7 @@ export const useStore = create<State>((set, get) => ({
     if (reached) {
       lastSaved = trip
       cacheForOffline()
+      if (!isNew) restoreUnsaved(trip)
     }
     if (isNew) {
       routesDirty = true
@@ -339,6 +341,54 @@ function readCachedTrip(): { trip: Trip; at: string } | null {
   }
 }
 
+// ---------- 저장하기 전에 닫혔을 때 ----------
+
+type Unsaved = { repo?: string; base: Trip; trip: Trip }
+let sending = false // 일정을 보내는 중 (닫히면 도착했는지 알 수 없다)
+
+/** 아직 저장소에 닿지 않은 수정을, 고치기 전 일정과 함께 이 기기에 남긴다 */
+function keepUnsaved() {
+  const trip = liveTrip()
+  if (!trip || !lastSaved || !(tripDirty || sending)) return
+  const bare = ({ routeCache: _routeCache, ...t }: Trip) => t as Trip
+  const unsaved: Unsaved = { repo: readCloudConfig()?.repo, base: bare(lastSaved), trip: bare(trip) }
+  try {
+    localStorage.setItem(LS_UNSAVED, JSON.stringify(unsaved))
+  } catch {
+    /* 용량 초과 등은 무시 */
+  }
+}
+
+function dropUnsaved() {
+  try {
+    localStorage.removeItem(LS_UNSAVED)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 지난번에 저장하지 못하고 닫힌 수정이 있으면 최신 일정에 합쳐 다시 저장한다 */
+function restoreUnsaved(remote: Trip) {
+  let kept: Unsaved | null = null
+  try {
+    kept = JSON.parse(localStorage.getItem(LS_UNSAVED) ?? 'null') as Unsaved | null
+  } catch {
+    /* ignore */
+  }
+  if (!kept || kept.repo !== readCloudConfig()?.repo) return
+  const { trip, conflicts } = mergeTrips(kept.base, kept.trip, remote)
+  if (sameTrip(trip, remote)) return dropUnsaved()
+  const text = `지난번에 저장하지 못한 수정을 되살렸어요${conflicts ? `. 겹친 ${conflicts}건은 다른 기기 내용을 따랐어요` : ''}`
+  useStore.setState({ trip, past: [remote], future: [], toast: { text, id: Date.now() } })
+  scheduleSave(true)
+}
+
+/** 화면을 떠날 때는 기다리지 않고 바로 저장한다 */
+function saveBeforeLeaving() {
+  keepUnsaved()
+  if (saveTimer) void flushSave()
+}
+
 /** 저장해 둔 일정을 보기 전용으로 보여주고, 연결되면 최신본으로 돌아간다 */
 function enterOffline(trip: Trip, at: string, reason: 'network' | 'access' = 'network') {
   useStore.setState({
@@ -375,6 +425,7 @@ function enterOffline(trip: Trip, at: string, reason: 'network' | 'access' = 'ne
         toast: { text: '다시 연결돼서 최신 일정을 불러왔어요', id: Date.now() },
       })
       cacheForOffline()
+      restoreUnsaved(remote.trip)
       startSync()
       void loadSharedKey()
     } catch {
@@ -471,6 +522,7 @@ async function save() {
   const sent = { trip: tripDirty, routes: routesDirty }
   tripDirty = false
   routesDirty = false
+  sending = sent.trip
   useStore.setState({ saveStatus: 'saving' })
   try {
     const message = sent.trip ? (nextMessage ?? changeSummary(lastSaved ? describeChanges(lastSaved, trip) : [])) : undefined
@@ -484,14 +536,18 @@ async function save() {
     if (sent.trip) {
       lastSaved = trip
       nextMessage = undefined
+      sending = false
+      if (!tripDirty) dropUnsaved()
     }
     useStore.setState({ saveStatus: saveTimer || saveAgain ? 'dirty' : 'saved', savedAt: new Date().toISOString() })
   } catch {
     tripDirty = tripDirty || sent.trip
     routesDirty = routesDirty || sent.routes
     useStore.setState({ saveStatus: 'error' })
+    keepUnsaved()
   } finally {
     saving = false
+    sending = false
     if (saveAgain) {
       saveAgain = false
       void save()
@@ -565,8 +621,8 @@ async function pull() {
   if (status === 'error') return void save() // 다시 연결되면 밀린 저장부터
   if (status !== 'saved') return
   try {
-    const remote = await backend.pull()
-    if (remote && useStore.getState().saveStatus === 'saved') applyRemote(remote)
+    const remote = await backend.pull(() => useStore.getState().saveStatus === 'saved')
+    if (remote) applyRemote(remote)
   } catch {
     /* 연결이 끊겼으면 다음 차례에 다시 */
   }
@@ -577,7 +633,8 @@ function startSync() {
   syncing = true
   setInterval(pull, backend.pollMs)
   window.addEventListener('focus', pull)
-  document.addEventListener('visibilitychange', pull)
+  document.addEventListener('visibilitychange', () => (document.hidden ? saveBeforeLeaving() : void pull()))
+  window.addEventListener('pagehide', saveBeforeLeaving)
 }
 
 /** 구글 키를 저장소에 두어 기기마다 다시 넣지 않게 한다 */

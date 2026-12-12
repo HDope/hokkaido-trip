@@ -84,35 +84,33 @@ export function weekLines(place: Place): { weekday: number; label: string; text:
   return order.map((w) => ({ weekday: w, label: WEEKDAYS_KO[w], text: hoursForDay(place, w) }))
 }
 
-/** 간단 편집기용: 요일별 [open, close] (분) 또는 null(휴무) */
-export type SimpleWeek = ({ open: number; close: number } | null)[]
+/** 간단 편집기용: 요일별 영업 구간(분). 점심과 저녁을 나눠 열면 둘, 비어 있으면 휴무 */
+export type SimpleWeek = { open: number; close: number }[][]
 
 export function toSimpleWeek(hours: Hours | undefined): SimpleWeek {
-  const week: SimpleWeek = [null, null, null, null, null, null, null]
+  const week: SimpleWeek = [[], [], [], [], [], [], []]
   if (!hours) return week
   for (const p of hours.periods) {
-    if (!p.close) return week.map(() => ({ open: 0, close: 1440 }))
+    if (!p.close) return week.map(() => [{ open: 0, close: 1440 }])
     const o = p.open.hour * 60 + p.open.minute
     let c = p.close.hour * 60 + p.close.minute
     if (p.close.day !== p.open.day) c += 1440
-    if (!week[p.open.day]) week[p.open.day] = { open: o, close: c }
+    week[p.open.day].push({ open: o, close: c })
   }
+  for (const day of week) day.sort((a, b) => a.open - b.open)
   return week
 }
 
 export function fromSimpleWeek(week: SimpleWeek, note?: string): Hours {
-  const periods = week.flatMap((v, day) => {
-    if (!v) return []
-    const closeTotal = v.close
-    const closeDay = closeTotal >= 1440 ? (day + 1) % 7 : day
-    const cm = closeTotal % 1440
-    return [
-      {
+  const periods = week.flatMap((ranges, day) =>
+    ranges.map((v) => {
+      const cm = v.close % 1440
+      return {
         open: { day, hour: Math.floor(v.open / 60), minute: v.open % 60 },
-        close: { day: closeDay, hour: Math.floor(cm / 60), minute: cm % 60 },
-      },
-    ]
-  })
+        close: { day: v.close >= 1440 ? (day + 1) % 7 : day, hour: Math.floor(cm / 60), minute: cm % 60 },
+      }
+    }),
+  )
   return { periods, source: 'manual', note }
 }
 

@@ -336,33 +336,54 @@ function HoursEditor({ place, onDone }: { place: Place; onDone: () => void }) {
   const order = [1, 2, 3, 4, 5, 6, 0]
   const hm = (m: number) => fmtHM(m % 1440).replace('익일 ', '')
   const set = (d: number, v: SimpleWeek[number]) => setWeek((w) => w.map((x, i) => (i === d ? v : x)))
+  const edit = (d: number, i: number, v: SimpleWeek[number][number]) => set(d, week[d].map((x, j) => (j === i ? v : x)))
   return (
     <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-3">
       <div className="space-y-1.5">
         {order.map((d) => {
-          const v = week[d]
+          const ranges = week[d]
+          const label = WEEKDAYS_KO[d]
           return (
-            <div key={d} className="flex items-center gap-2 text-sm">
-              <span className="w-6 font-medium">{WEEKDAYS_KO[d]}</span>
-              <label className="flex items-center gap-1 text-xs">
-                <input type="checkbox" className="accent-violet-600" checked={!v} onChange={(e) => set(d, e.target.checked ? null : { open: 540, close: 1020 })} />
+            <div key={d} className="flex items-start gap-1.5 text-sm sm:gap-2">
+              <span className="w-4 shrink-0 font-medium">{label}</span>
+              <label className="flex shrink-0 items-center gap-1 pt-0.5 text-xs whitespace-nowrap">
+                <input type="checkbox" className="accent-violet-600" checked={!ranges.length} onChange={(e) => set(d, e.target.checked ? [] : [{ open: 540, close: 1020 }])} />
                 휴무
               </label>
-              {v && (
-                <>
-                  <input type="time" className="rounded border border-stone-300 px-1 text-xs" value={hm(v.open)} onChange={(e) => set(d, { ...v, open: parseHM(e.target.value) ?? v.open })} />
-                  <span>–</span>
-                  <input
-                    type="time"
-                    className="rounded border border-stone-300 px-1 text-xs"
-                    value={hm(v.close)}
-                    onChange={(e) => {
-                      const c = parseHM(e.target.value) ?? v.close
-                      set(d, { ...v, close: c <= v.open ? c + 1440 : c })
+              <div className="space-y-1">
+                {ranges.map((v, i) => (
+                  <div key={i} className="flex items-center gap-1">
+                    <input type="time" aria-label={`${label} 여는 시각`} className="rounded border border-stone-300 px-1 text-xs" value={hm(v.open)} onChange={(e) => edit(d, i, { ...v, open: parseHM(e.target.value) ?? v.open })} />
+                    <span>–</span>
+                    <input
+                      type="time"
+                      aria-label={`${label} 닫는 시각`}
+                      className="rounded border border-stone-300 px-1 text-xs"
+                      value={hm(v.close)}
+                      onChange={(e) => {
+                        const c = parseHM(e.target.value) ?? v.close
+                        edit(d, i, { ...v, close: c <= v.open ? c + 1440 : c })
+                      }}
+                    />
+                    {i > 0 && (
+                      <button className="px-1 text-xs text-stone-500 hover:text-stone-800" aria-label={`${label} 두 번째 시간 빼기`} onClick={() => set(d, ranges.filter((_, j) => j !== i))}>
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {ranges.length === 1 && ranges[0].close < 1380 && (
+                  <button
+                    className="text-xs text-violet-700 hover:underline"
+                    onClick={() => {
+                      const open = Math.max(ranges[0].close, 1020)
+                      set(d, [ranges[0], { open, close: open + 180 }])
                     }}
-                  />
-                </>
-              )}
+                  >
+                    + 저녁 시간 따로
+                  </button>
+                )}
+              </div>
             </div>
           )
         })}
@@ -371,8 +392,8 @@ function HoursEditor({ place, onDone }: { place: Place; onDone: () => void }) {
         <button
           className="text-xs text-violet-700 hover:underline"
           onClick={() => {
-            const mon = week[1] ?? { open: 540, close: 1020 }
-            setWeek(week.map(() => ({ ...mon })))
+            const mon = week[1].length ? week[1] : [{ open: 540, close: 1020 }]
+            setWeek(week.map(() => mon))
           }}
         >
           월요일 시간을 매일로 복사

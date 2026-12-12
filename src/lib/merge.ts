@@ -1,4 +1,4 @@
-import type { Trip } from '../types'
+import type { Stop, Trip } from '../types'
 
 // 두 기기가 거의 동시에 고쳤을 때 양쪽 수정을 합친다.
 // 마지막으로 같이 본 일정(base)과 비교해 서로 다른 항목이면 둘 다 살리고,
@@ -93,15 +93,37 @@ function mergeObject(base: Obj, local: Obj, remote: Obj, ctx: Ctx): Obj {
   return out
 }
 
+/**
+ * 한쪽이 다른 날로 옮긴 카드를 반대쪽이 고쳤으면, 옮긴 카드에 그 수정을 담는다.
+ * 날짜별로만 맞추면 옮긴 카드는 '지운 것'으로 보여 반대쪽 수정이 사라진다.
+ */
+function carryMovedStops(trips: Trip[], ctx: Ctx): Trip[] {
+  const [base, local, remote] = trips.map((t) => new Map(t.days.flatMap((d) => d.stops.map((stop) => [stop.id, { day: d.id, stop }] as const))))
+  const merged = new Map<string, Stop>()
+  for (const [id, b] of base) {
+    const l = local.get(id)
+    const r = remote.get(id)
+    if (!l || !r || (l.day === b.day && r.day === b.day)) continue
+    merged.set(id, mergeObject(b.stop as unknown as Obj, l.stop as unknown as Obj, r.stop as unknown as Obj, ctx) as unknown as Stop)
+    if (l.day !== b.day && r.day !== b.day && l.day !== r.day) ctx.conflicts++
+  }
+  if (!merged.size) return trips
+  return trips.map((t) => ({ ...t, days: t.days.map((d) => ({ ...d, stops: d.stops.map((s) => merged.get(s.id) ?? s) })) }))
+}
+
 const content = (t: Trip): Obj => {
   const { updatedAt: _updatedAt, routeCache: _routeCache, ...rest } = t
   return rest
 }
 
+/** 저장 시각과 경로를 빼고 같은 일정인지 */
+export const sameTrip = (a: Trip, b: Trip) => equal(content(a), content(b))
+
 /** 양쪽 수정을 합친 일정과, 같은 값을 서로 다르게 고쳐 다른 기기 쪽을 따른 개수 */
 export function mergeTrips(base: Trip, local: Trip, remote: Trip): { trip: Trip; conflicts: number } {
   const ctx: Ctx = { conflicts: 0 }
-  const trip = mergeObject(content(base), content(local), content(remote), ctx) as unknown as Trip
+  const [b, l, r] = carryMovedStops([base, local, remote], ctx).map(content)
+  const trip = mergeObject(b, l, r, ctx) as unknown as Trip
   // 같은 카드를 양쪽이 서로 다른 날로 옮겼으면 다른 기기 쪽 날에만 남긴다
   const count = new Map<string, number>()
   for (const d of trip.days) for (const s of d.stops) count.set(s.id, (count.get(s.id) ?? 0) + 1)
